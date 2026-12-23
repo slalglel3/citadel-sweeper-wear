@@ -77,8 +77,9 @@ jobs:
             --v2-signing-enabled true \
             "$APK_PATH"
 
-          echo "=== Verifying Wear OS APK Signature (v1 & v2) ==="
-          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")
+          echo "=== Verifying Wear OS APK Signature (v1, v2 & v3) ==="
+          unzip -l "$APK_PATH" | grep "META-INF/" || true
+          VERIFY_OUT=$("$APKSIGNER" verify --min-sdk-version 23 --verbose --print-certs "$APK_PATH")
           echo "$VERIFY_OUT"
           echo "$VERIFY_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
           echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
