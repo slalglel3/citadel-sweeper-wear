@@ -1,0 +1,15 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Keystore files (stored securely in GitHub Actions Secrets)
+*.keystore
+*.p12
+*.jks
+*.pem
+*.key

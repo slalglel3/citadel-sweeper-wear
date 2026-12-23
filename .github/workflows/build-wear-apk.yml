@@ -1,0 +1,131 @@
+name: Build Wear OS APK
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-wear-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Run Kotlin Unit Tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Build Standalone Wear OS APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK File
+        run: |
+          mkdir -p build-output
+          APP_VER="${GITHUB_REF_NAME:-main}"
+          SAFE_VER="${APP_VER//\//-}"
+          cp app/build/outputs/apk/debug/app-debug.apk "build-output/citadel-sweeper-wear-${SAFE_VER}.apk"
+          echo "APK_PATH=build-output/citadel-sweeper-wear-${SAFE_VER}.apk" >> "$GITHUB_ENV"
+          ls -lh build-output/
+
+      - name: Sign & Verify APK with Persistent Keystore (v1 + v2)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+          test -n "$APKSIGNER"
+          test -n "$KEYSTORE_B64" || { echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is missing!"; exit 1; }
+          test -n "$KS_PASS" || { echo "ERROR: ANDROID_KEYSTORE_PASS secret is missing!"; exit 1; }
+          test -n "$KS_ALIAS" || { echo "ERROR: ANDROID_KEYSTORE_ALIAS secret is missing!"; exit 1; }
+
+          KEYSTORE_PATH="$RUNNER_TEMP/citadel-sweeper-wear-release.p12"
+          echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+
+          # Strip temporary Gradle debug signature before aligning & re-signing with persistent keystore
+          zip -q -d "$APK_PATH" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
+
+          ALIGNED_APK="$RUNNER_TEMP/aligned.apk"
+          "$ZIPALIGN" -f -p 4 "$APK_PATH" "$ALIGNED_APK"
+          mv "$ALIGNED_APK" "$APK_PATH"
+
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-type PKCS12 \
+            --ks-pass "env:KS_PASS" \
+            --key-pass "env:KS_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
+            --min-sdk-version 23 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            "$APK_PATH"
+
+          echo "=== Verifying Wear OS APK Signature (v1 & v2) ==="
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")
+          echo "$VERIFY_OUT"
+          echo "$VERIFY_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
+          echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: citadel-sweeper-wear-apk
+          path: ${{ env.APK_PATH }}
+          retention-days: 30
+
+      - name: Create GitHub Release and Upload APK
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "성채 지뢰찾기 Wear (Galaxy Watch 8) ${{ github.ref_name }}"
+          body: |
+            ## 성채 지뢰찾기 Wear (Galaxy Watch 8 / Wear OS) ${{ github.ref_name }}
+            갤럭시 워치8(40mm 438×438 / 44mm 480×480, Wear OS 6) 원형 디스플레이에 맞춰 **100% 네이티브 Kotlin + Canvas**로 제작된 오프라인 단독 구동 지뢰찾기 앱입니다.
+
+            ### 왜 Capacitor(WebView) 대신 네이티브인가?
+            - Wear OS 5/6 환경은 독립형 웹뷰(Capacitor) 구동을 공식 지원하지 않아, **WebView 의존 0%** 네이티브 Kotlin + 하드웨어 가속 `Canvas`로 재설계했습니다.
+
+            ### 주요 특징
+            - **원형 화면 기하 맞춤 설계**: 모든 보드 코너·HUD·하단 버튼이 40mm/44mm 원형 베젤 내부에 잘림 없이 배치
+            - **4개 워치 전용 난이도**: 마을 초소(5×5), 기사단 망루(6×6), 용의 성채(7×7), 마왕 지하성(8×8, 기본 1.22배 확대 & 드래그 팬)
+            - **디지털 베젤 확대/축소 지원**: 워치 베젤(또는 메뉴 배율 버튼)로 100%~185% 자유 확대 + 한 손가락 이동
+            - **성기사 모드(수호 방패 1회)** / **클래식 모드**, 길게 누르기 깃발, 코드(주변 일괄 개방)
+            - **워치 전용 햅틱 & PCM 합성 효과음** (`AudioTrack` 메모리 합성, 외부 파일 0%)
+            - **100% 오프라인 보안**: `INTERNET` 권한 없음, `VIBRATE`만 사용, `allowBackup="false"`
+            - **서명 검증**: 영구 고정 키스토어 `apksigner` v1 + v2 서명 검증 완료
+
+            ### 갤럭시 워치8 설치 방법 (ADB 무선 디버깅)
+            1. 워치 **설정 → 휴대전화/워치 정보 → 소프트웨어 정보 → 소프트웨어 버전** 7회 탭 (개발자 옵션 활성)
+            2. **설정 → 개발자 옵션 → ADB 디버깅 & 무선 디버깅 켜기** (IP:포트 확인)
+            3. PC/폰에서 실행:
+               ```bash
+               adb pair <IP>:<페어링포트>
+               adb connect <IP>:<연결포트>
+               adb install -r citadel-sweeper-wear-${{ github.ref_name }}.apk
+               ```
+          draft: false
+          prerelease: false
+          files: |
+            ${{ env.APK_PATH }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
