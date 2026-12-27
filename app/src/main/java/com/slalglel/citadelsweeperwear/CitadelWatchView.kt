@@ -226,7 +226,7 @@ class CitadelWatchView(context: Context) : View(context) {
 
     fun onHostPause() {
         handler.removeCallbacks(timerRunnable)
-        cancelLongPress()
+        cancelPendingLongPress()
     }
 
     fun onHostDestroy() {
@@ -263,7 +263,7 @@ class CitadelWatchView(context: Context) : View(context) {
         return super.onGenericMotionEvent(event)
     }
 
-    private fun cancelLongPress() {
+    private fun cancelPendingLongPress() {
         handler.removeCallbacks(longPressRunnable)
         if (longPressPending) {
             longPressPending = false
@@ -307,7 +307,7 @@ class CitadelWatchView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                cancelLongPress()
+                cancelPendingLongPress()
                 return true
             }
 
@@ -327,12 +327,12 @@ class CitadelWatchView(context: Context) : View(context) {
                             currentCol = current?.second
                         )
                     ) {
-                        cancelLongPress()
+                        cancelPendingLongPress()
                     }
                 }
                 if (!dragging && WatchTouchPolicy.shouldStartPan(dist, touchSlop, zoom)) {
                     dragging = true
-                    cancelLongPress()
+                    cancelPendingLongPress()
                 }
                 if (dragging && zoom > 1.01f) {
                     panX += (x - lastX)
@@ -374,7 +374,7 @@ class CitadelWatchView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                cancelLongPress()
+                cancelPendingLongPress()
                 downCell = null
                 return true
             }
