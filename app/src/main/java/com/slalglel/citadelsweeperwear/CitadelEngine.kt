@@ -132,6 +132,42 @@ object WatchGeometry {
     }
 }
 
+/**
+ * Pure gesture threshold policy tuned for curved round watch screens (Galaxy Watch 8).
+ * Prevents slight fingertip flattening during a hold from canceling long-press flagging.
+ */
+object WatchTouchPolicy {
+    const val LONG_PRESS_MS = 280L
+
+    fun shouldCancelLongPress(
+        moveDistPx: Float,
+        touchSlopPx: Int,
+        cellSizePx: Float,
+        zoom: Float,
+        downRow: Int,
+        downCol: Int,
+        currentRow: Int?,
+        currentCol: Int?
+    ): Boolean {
+        return if (zoom > 1.01f) {
+            val panCancelRadius = maxOf(touchSlopPx * 1.8f, cellSizePx * 0.42f, 22f)
+            moveDistPx > panCancelRadius
+        } else {
+            val holdWobbleRadius = maxOf(touchSlopPx * 2.5f, cellSizePx * 0.75f, 32f)
+            val leftCell = currentRow != null && currentCol != null &&
+                (currentRow != downRow || currentCol != downCol)
+            moveDistPx > holdWobbleRadius || (leftCell && moveDistPx > touchSlopPx * 1.8f)
+        }
+    }
+
+    /**
+     * Only enter drag-pan mode when zoom allows panning; never swallow holds/taps at 1.0x.
+     */
+    fun shouldStartPan(moveDistPx: Float, touchSlopPx: Int, zoom: Float): Boolean {
+        return zoom > 1.01f && moveDistPx > maxOf(touchSlopPx * 1.8f, 22f)
+    }
+}
+
 class CitadelEngine(
     difficulty: Difficulty = Difficulty.OUTPOST,
     mode: GameMode = GameMode.PALADIN

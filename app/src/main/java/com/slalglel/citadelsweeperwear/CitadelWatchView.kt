@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -65,6 +66,8 @@ class CitadelWatchView(context: Context) : View(context) {
     private var lastY = 0f
     private var dragging = false
     private var longPressFired = false
+    private var longPressPending = false
+    private var holdStartEventTime = 0L
     private var downCell: Pair<Int, Int>? = null
 
     // Pre-allocated drawing objects (Zero per-frame allocation)
@@ -114,7 +117,8 @@ class CitadelWatchView(context: Context) : View(context) {
 
     private val longPressRunnable = Runnable {
         val target = downCell
-        if (!dragging && overlay == Overlay.NONE && target != null) {
+        if (longPressPending && !dragging && overlay == Overlay.NONE && target != null) {
+            longPressPending = false
             longPressFired = true
             handleFlag(target.first, target.second)
         }
@@ -222,7 +226,7 @@ class CitadelWatchView(context: Context) : View(context) {
 
     fun onHostPause() {
         handler.removeCallbacks(timerRunnable)
-        handler.removeCallbacks(longPressRunnable)
+        cancelLongPress()
     }
 
     fun onHostDestroy() {
@@ -259,6 +263,14 @@ class CitadelWatchView(context: Context) : View(context) {
         return super.onGenericMotionEvent(event)
     }
 
+    private fun cancelLongPress() {
+        handler.removeCallbacks(longPressRunnable)
+        if (longPressPending) {
+            longPressPending = false
+            invalidate()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val x = event.x
         val y = event.y
@@ -272,24 +284,55 @@ class CitadelWatchView(context: Context) : View(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
                 downX = x
                 downY = y
                 lastX = x
                 lastY = y
                 dragging = false
                 longPressFired = false
+                longPressPending = false
+                holdStartEventTime = event.downTime
                 downCell = hitTestCell(x, y)
-                if (downCell != null && engine.phase != GamePhase.WON && engine.phase != GamePhase.LOST) {
-                    handler.postDelayed(longPressRunnable, 280L)
+                val target = downCell
+                if (target != null && engine.phase != GamePhase.WON && engine.phase != GamePhase.LOST) {
+                    val state = engine.board[target.first][target.second].state
+                    if (state != CellState.REVEALED) {
+                        longPressPending = true
+                        handler.postDelayed(longPressRunnable, WatchTouchPolicy.LONG_PRESS_MS)
+                        invalidate()
+                    }
                 }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                cancelLongPress()
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
                 val dist = hypot((x - downX).toDouble(), (y - downY).toDouble()).toFloat()
-                if (!dragging && dist > touchSlop) {
+                val target = downCell
+                if (longPressPending && target != null) {
+                    val current = hitTestCell(x, y)
+                    if (WatchTouchPolicy.shouldCancelLongPress(
+                            moveDistPx = dist,
+                            touchSlopPx = touchSlop,
+                            cellSizePx = metrics.cellSize * zoom,
+                            zoom = zoom,
+                            downRow = target.first,
+                            downCol = target.second,
+                            currentRow = current?.first,
+                            currentCol = current?.second
+                        )
+                    ) {
+                        cancelLongPress()
+                    }
+                }
+                if (!dragging && WatchTouchPolicy.shouldStartPan(dist, touchSlop, zoom)) {
                     dragging = true
-                    handler.removeCallbacks(longPressRunnable)
+                    cancelLongPress()
                 }
                 if (dragging && zoom > 1.01f) {
                     panX += (x - lastX)
@@ -303,21 +346,35 @@ class CitadelWatchView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_UP -> {
+                val target = downCell
+                val heldMs = event.eventTime - holdStartEventTime
+                val wasPending = longPressPending
                 handler.removeCallbacks(longPressRunnable)
+                longPressPending = false
+
                 if (longPressFired) {
                     longPressFired = false
                     downCell = null
+                    invalidate()
+                    return true
+                }
+                // Hardware-timestamp fallback: even if Wear OS delayed Handler.postDelayed,
+                // a hold >= LONG_PRESS_MS on a non-revealed cell still plants/removes a flag.
+                if (wasPending && !dragging && target != null && heldMs >= WatchTouchPolicy.LONG_PRESS_MS) {
+                    downCell = null
+                    handleFlag(target.first, target.second)
                     return true
                 }
                 if (!dragging) {
                     handlePlayTap(x, y)
                 }
                 downCell = null
+                invalidate()
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                handler.removeCallbacks(longPressRunnable)
+                cancelLongPress()
                 downCell = null
                 return true
             }
@@ -672,6 +729,15 @@ class CitadelWatchView(context: Context) : View(context) {
 
                         if (cell.state == CellState.FLAGGED) {
                             drawMiniFlag(canvas, tmpRect.centerX(), tmpRect.centerY(), cellPx * 0.36f, false)
+                        }
+                        if (longPressPending && downCell?.first == r && downCell?.second == c) {
+                            strokePaint.color = if (cell.state == CellState.FLAGGED) {
+                                Color.parseColor("#F5D378")
+                            } else {
+                                Color.parseColor("#FF6B5E")
+                            }
+                            strokePaint.strokeWidth = max(2.2f, cellPx * 0.085f)
+                            canvas.drawRoundRect(tmpRect, tileRadius, tileRadius, strokePaint)
                         }
                     }
                 }
@@ -1038,8 +1104,17 @@ class CitadelWatchView(context: Context) : View(context) {
     private fun hapticFlag() {
         if (!prefs.hapticsEnabled) return
         try {
-            vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-        } catch (_: Throwable) {}
+            val vib = vibrator
+            if (vib != null && vib.hasVibrator()) {
+                vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+            } else {
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            }
+        } catch (_: Throwable) {
+            try {
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun hapticHeavy() {

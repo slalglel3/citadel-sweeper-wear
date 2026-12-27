@@ -154,4 +154,65 @@ class CitadelEngineTest {
             }
         }
     }
+
+    @Test
+    fun longPressToleratesFingertipWobbleOnWatchScreen() {
+        // Unzoomed 5x5 tile (~47px, touchSlop ~16px): 22px wobble staying in same cell must NOT cancel
+        assertFalse(
+            WatchTouchPolicy.shouldCancelLongPress(
+                moveDistPx = 22f,
+                touchSlopPx = 16,
+                cellSizePx = 47f,
+                zoom = 1.0f,
+                downRow = 2,
+                downCol = 2,
+                currentRow = 2,
+                currentCol = 2
+            )
+        )
+        assertFalse(WatchTouchPolicy.shouldStartPan(moveDistPx = 22f, touchSlopPx = 16, zoom = 1.0f))
+        assertFalse(WatchTouchPolicy.shouldStartPan(moveDistPx = 60f, touchSlopPx = 16, zoom = 1.0f))
+
+        // Deliberately sliding onto a neighboring cell beyond slop SHOULD cancel long-press
+        assertTrue(
+            WatchTouchPolicy.shouldCancelLongPress(
+                moveDistPx = 32f,
+                touchSlopPx = 16,
+                cellSizePx = 47f,
+                zoom = 1.0f,
+                downRow = 2,
+                downCol = 2,
+                currentRow = 2,
+                currentCol = 3
+            )
+        )
+
+        // Zoomed 8x8 board (1.22x): small 20px wobble must NOT cancel long-press, 42px drag MUST pan & cancel
+        assertFalse(
+            WatchTouchPolicy.shouldCancelLongPress(
+                moveDistPx = 20f,
+                touchSlopPx = 16,
+                cellSizePx = 36f,
+                zoom = 1.22f,
+                downRow = 3,
+                downCol = 3,
+                currentRow = 3,
+                currentCol = 3
+            )
+        )
+        assertFalse(WatchTouchPolicy.shouldStartPan(moveDistPx = 20f, touchSlopPx = 16, zoom = 1.22f))
+        assertTrue(
+            WatchTouchPolicy.shouldCancelLongPress(
+                moveDistPx = 42f,
+                touchSlopPx = 16,
+                cellSizePx = 36f,
+                zoom = 1.22f,
+                downRow = 3,
+                downCol = 3,
+                currentRow = 3,
+                currentCol = 4
+            )
+        )
+        assertTrue(WatchTouchPolicy.shouldStartPan(moveDistPx = 42f, touchSlopPx = 16, zoom = 1.22f))
+    }
 }
